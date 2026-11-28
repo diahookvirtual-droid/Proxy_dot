@@ -10,11 +10,31 @@ PHONE_NUMBER_ID = os.getenv("PHONE_NUMBER_ID")
 VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "my_secure_verify_token")
 APP_SECRET = os.getenv("META_APP_SECRET")
 GRAPH_API_VERSION = os.getenv("GRAPH_API_VERSION", "v21.0")
+WHATSAPP_ACCEPT_TEMPLATE = os.getenv("WHATSAPP_ACCEPT_TEMPLATE")
+WHATSAPP_COMPLETE_TEMPLATE = os.getenv("WHATSAPP_COMPLETE_TEMPLATE")
+WHATSAPP_TEMPLATE_LANG = os.getenv("WHATSAPP_TEMPLATE_LANG", "en")
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 MIN_CONFIDENCE = float(os.getenv("MIN_CONFIDENCE", "0.4"))
+
+# Supabase PostgreSQL & Storage
+DATABASE_URL = os.getenv("DATABASE_URL")
+SUPABASE_URL = (os.getenv("SUPABASE_URL") or "").rstrip("/")
+SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+SUPABASE_MEDIA_BUCKET = os.getenv("SUPABASE_MEDIA_BUCKET", "proxy-dot-task-media")
+SIGNED_URL_TTL_SECONDS = int(os.getenv("SIGNED_URL_TTL_SECONDS", "300"))
+MAX_MEDIA_BYTES = int(os.getenv("MAX_MEDIA_BYTES", str(25 * 1024 * 1024)))  # 25 MB default
+
+# Auth & CORS
+AUTH_SECRET = os.getenv("AUTH_SECRET", "change-me-in-production")
+RUNNER_TOKEN_TTL_HOURS = int(os.getenv("RUNNER_TOKEN_TTL_HOURS", "24"))
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:5500").split(",")
+    if origin.strip()
+]
 
 TZ = pytz.timezone(os.getenv("SERVER_TIMEZONE", "Asia/Kolkata"))
 DEFAULT_DISTANCE_KM = 3.5
@@ -75,8 +95,9 @@ def compute_pricing(category: str, duration_mins: int, distance_km: float) -> di
 
 def log_startup_config() -> None:
     print(
-        f"[config] WHATSAPP_TOKEN={'ok' if WHATSAPP_TOKEN else 'MISSING'} "
+        f"[config] DATABASE_URL={'ok' if DATABASE_URL else 'MISSING'} "
+        f"SUPABASE_STORAGE={'ok' if (SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY) else 'MISSING'} "
+        f"WHATSAPP_TOKEN={'ok' if WHATSAPP_TOKEN else 'MISSING'} "
         f"PHONE_NUMBER_ID={PHONE_NUMBER_ID or 'MISSING'} "
-        f"GROQ_API_KEY={'ok' if GROQ_API_KEY else 'MISSING (local rules only)'} "
-        f"BOOKINGS_FILE={BOOKINGS_FILE}"
+        f"GROQ_API_KEY={'ok' if GROQ_API_KEY else 'MISSING (local rules only)'}"
     )
