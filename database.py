@@ -619,3 +619,130 @@ def mark_webhook_event_seen(message_id: Optional[str], sender: Optional[str], mt
             )
             inserted = cur.fetchone()
     return inserted is not None
+
+
+
+
+
+
+
+def list_admin_runners() -> list[dict]:
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    r.runner_id,
+                    r.runner_name,
+                    r.runner_phone,
+                    r.account_status,
+                    r.created_at,
+                    COALESCE(comp.completed_count, 0) AS completed_tasks,
+                    act.active_ref AS active_booking_ref,
+                    loc.latitude AS lat,
+                    loc.longitude AS lng,
+                    loc.accuracy AS accuracy,
+                    loc.recorded_at AS loc_at
+                FROM runners r
+                LEFT JOIN LATERAL (
+                    SELECT COUNT(*)::int AS completed_count
+                    FROM bookings b
+                    WHERE b.assigned_runner_id = r.runner_id
+                      AND b.status = 'COMPLETED'
+                ) comp ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT b.ref AS active_ref
+                    FROM bookings b
+                    WHERE b.assigned_runner_id = r.runner_id
+                      AND b.status IN ('ACCEPTED', 'IN_PROGRESS')
+                    ORDER BY COALESCE(b.accepted_at, b.created_at) DESC
+                    LIMIT 1
+                ) act ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT lt.latitude, lt.longitude, lt.accuracy, lt.recorded_at
+                    FROM location_tracking lt
+                    WHERE lt.runner_id = r.runner_id
+                    ORDER BY lt.recorded_at DESC, lt.id DESC
+                    LIMIT 1
+                ) loc ON TRUE
+                ORDER BY r.created_at DESC
+                """
+            )
+            rows = cur.fetchall()
+
+    result = []
+    for row in rows:
+        latest_location = None
+        if row.get("lat") is not None and row.get("lng") is not None:
+            latest_location = {
+                "latitude": row["lat"],
+                "longitude": row["lng"],
+                "accuracy": row["accuracy"],
+                "timestamp": row["loc_at"].isoformat() if row.get("loc_at") else None,
+            }
+        result.append(
+            {
+                "runner_id": row["runner_id"],
+                "runner_name": row["runner_name"],
+                "runner_phone": row["runner_phone"],
+                "account_status": row["account_status"],
+                "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
+                "completed_tasks": row["completed_tasks"],
+                "active_booking_ref": row.get("active_ref"),
+                "latest_location": latest_location,
+            }
+        )
+    return result
+
+
+def list_admin_bookings(
+    status_filter: Optional[str] = None,
+    category_filter: Optional[str] = None,
+) -> list[dict]:
+    conditions = []
+    params: list[Any] = []
+
+    if status_filter:
+        conditions.append("status = %s")
+        params.append(status_filter.strip().upper())
+    if category_filter:
+        conditions.append("parsed_request->>'category' = %s")
+        params.append(category_filter.strip().upper())
+
+    where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    sql = f"""
+        SELECT *
+        FROM bookings
+        {where_sql}
+        ORDER BY created_at DESC
+    """
+
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, params)
+            rows = cur.fetchall()
+    return [_serialize_booking(r) for r in rows]
+
+
+def update_runner_account_status(runner_id: str, account_status: str) -> Optional[dict]:
+    with db_transaction() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE runners
+                SET account_status = %s
+                WHERE runner_id = %s
+                RETURNING runner_id, runner_name, runner_phone, account_status, created_at
+                """,
+                (account_status.strip().upper(), runner_id),
+            )
+            row = cur.fetchone()
+    if not row:
+        return None
+    return {
+        "runner_id": row["runner_id"],
+        "runner_name": row["runner_name"],
+        "runner_phone": row["runner_phone"],
+        "account_status": row["account_status"],
+        "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
+    }

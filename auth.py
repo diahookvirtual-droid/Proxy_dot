@@ -3,12 +3,15 @@ import hashlib
 import hmac
 import secrets
 from typing import Optional
-
+import os
+from dotenv import load_dotenv
+load_dotenv()
 from fastapi import Header, HTTPException, status
 
 from config import AUTH_SECRET, RUNNER_TOKEN_TTL_HOURS, TZ
 from database import db_transaction, get_db_connection
-
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD")
 
 def hash_password(password: str, salt: Optional[str] = None) -> str:
     salt_hex = salt or secrets.token_hex(16)
@@ -135,6 +138,54 @@ def assert_runner_owns_booking(booking: dict, runner_id: str) -> None:
             detail="You are not assigned to this booking",
         )
 
+import time
+from fastapi import Header, HTTPException, status
+from config import ADMIN_PASSWORD, ADMIN_USERNAME, AUTH_SECRET, RUNNER_TOKEN_TTL_HOURS
+
+# Signed stateless admin token helper (or swap for a DB table if you want server-side revocation)
+def _sign_admin_token(username: str, exp_ts: int) -> str:
+    payload = f"admin:{username}:{exp_ts}"
+    sig = hmac.new(AUTH_SECRET.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}"
+
+
+def authenticate_admin(username: str, password: str) -> Optional[dict]:
+    if not ADMIN_PASSWORD:
+        return None
+    user_ok = hmac.compare_digest(username.strip(), (ADMIN_USERNAME or "").strip())
+    pass_ok = hmac.compare_digest(password, ADMIN_PASSWORD)
+    if not (user_ok and pass_ok):
+        return None
+
+    now_dt = datetime.datetime.now(TZ)
+    exp_dt = now_dt + datetime.timedelta(hours=RUNNER_TOKEN_TTL_HOURS)
+    exp_ts = int(exp_dt.timestamp())
+    token = _sign_admin_token(username.strip(), exp_ts)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_at": exp_dt.isoformat(),
+    }
+
+
+def get_current_admin(authorization: Optional[str] = Header(default=None)) -> dict:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing admin Bearer token")
+    raw_token = authorization.split(" ", 1)[1].strip()
+    try:
+        payload, sig = raw_token.rsplit(".", 1)
+        role, username, exp_str = payload.split(":", 2)
+        exp_ts = int(exp_str)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid admin token")
+
+    expected_sig = hmac.new(AUTH_SECRET.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    if role != "admin" or not hmac.compare_digest(sig, expected_sig):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid admin token")
+    if int(time.time()) >= exp_ts:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Admin token expired")
+
+    return {"role": "admin", "username": username}
 
 def assert_booking_viewer_authorized(
     booking: dict,
