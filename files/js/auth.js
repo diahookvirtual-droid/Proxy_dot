@@ -1,0 +1,10 @@
+const K = { runner: "pd_runner", admin: "pd_admin" };
+const read = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
+const valid = (s) => s?.access_token && (!s.expires_at || new Date(s.expires_at) > new Date());
+export const getRunner = () => { const s = read(K.runner); return valid(s) ? s : null; };
+export const runnerToken = () => getRunner()?.access_token || null;
+export const adminToken = () => { const s = read(K.admin); return valid(s) ? s.access_token : null; };
+export const saveRunner = (r) => localStorage.setItem(K.runner, JSON.stringify({ access_token: r.access_token, expires_at: r.expires_at, runner: r.runner }));
+export const saveAdmin = (r) => localStorage.setItem(K.admin, JSON.stringify({ access_token: r.access_token, expires_at: r.expires_at }));
+export const clearAuth = (who) => localStorage.removeItem(K[who]);
+export const guardRunner = () => { if (runnerToken()) return true; clearAuth("runner"); location.replace("runner-auth.html"); return false; };

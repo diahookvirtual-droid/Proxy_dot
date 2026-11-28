@@ -13,7 +13,9 @@ from pydantic import BaseModel, Field
 from auth import (
     assert_booking_viewer_authorized,
     assert_runner_owns_booking,
+    authenticate_admin,
     authenticate_runner,
+    get_current_admin,
     get_current_runner,
     register_runner,
 )
@@ -36,12 +38,15 @@ from database import (
     init_db_pool,
     insert_location,
     insert_media_record,
+    list_admin_bookings,
+    list_admin_runners,
     list_available_bookings,
     list_customer_bookings,
     list_media_records,
     list_runner_bookings,
     mark_webhook_event_seen,
     record_notification_result,
+    update_runner_account_status,
 )
 from flows import handle_button, process_and_reply, process_location_reply
 from media_storage import (
@@ -104,6 +109,15 @@ class LocationSubmitPayload(BaseModel):
 class CancelBookingPayload(BaseModel):
     reason: Optional[str] = Field(default=None, max_length=240)
     customer_whatsapp: Optional[str] = Field(default=None, max_length=24)
+
+
+class AdminLoginPayload(BaseModel):
+    username: str = Field(..., min_length=1, max_length=100)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class RunnerStatusUpdatePayload(BaseModel):
+    account_status: str = Field(..., pattern="^(ACTIVE|SUSPENDED|INACTIVE)$")
 
 
 # --- WhatsApp Notification Helpers ---
@@ -221,6 +235,42 @@ async def runner_login(payload: RunnerLoginPayload):
     if not auth_data:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid runner phone or password")
     return auth_data
+
+
+# --- Admin Endpoints ---
+
+@app.post("/admin/login")
+async def admin_login(payload: AdminLoginPayload):
+    auth_data = authenticate_admin(payload.username, payload.password)
+    if not auth_data:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid admin credentials")
+    return auth_data
+
+
+@app.get("/admin/runners")
+async def admin_list_runners(_admin: dict = Depends(get_current_admin)):
+    return {"runners": list_admin_runners()}
+
+
+@app.get("/admin/bookings")
+async def admin_list_bookings(
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    category_filter: Optional[str] = Query(default=None, alias="category"),
+    _admin: dict = Depends(get_current_admin),
+):
+    return {"bookings": list_admin_bookings(status_filter=status_filter, category_filter=category_filter)}
+
+
+@app.patch("/admin/runners/{runner_id}/status")
+async def admin_update_runner_status(
+    runner_id: str,
+    payload: RunnerStatusUpdatePayload,
+    _admin: dict = Depends(get_current_admin),
+):
+    updated = update_runner_account_status(runner_id.strip().upper(), payload.account_status)
+    if not updated:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Runner {runner_id} not found")
+    return {"status": "ok", "runner": updated}
 
 
 # --- Booking & Task Endpoints ---
