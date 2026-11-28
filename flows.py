@@ -12,12 +12,17 @@ from config import (
     SERVICES,
     compute_pricing,
 )
+from database import (
+    delete_draft,
+    delete_pending_intake,
+    get_and_consume_draft,
+    get_pending_intake,
+    save_draft,
+    save_pending_intake,
+)
 from nlp import LocationPin, ParsedRequest, classify
 from storage import save_new_booking
 from whatsapp_client import send_buttons, send_text
-
-DRAFTS: dict[str, dict] = {}
-PENDING_INTAKE: dict[str, dict] = {}
 
 MENU = "\n".join(f"• {CATEGORY_HELP[c]}" for c in SERVICES)
 WELCOME = (
@@ -130,7 +135,7 @@ async def send_quote_and_confirm(sender: str, p: ParsedRequest) -> None:
     mins = p.est_duration_minutes or DEFAULT_MINUTES[p.category]
     q = compute_pricing(p.category, mins, DEFAULT_DISTANCE_KM)
     ref = f"TSK-{secrets.token_hex(3).upper()}"
-    DRAFTS[ref] = {"customer": sender, "parsed": p.model_dump(), "quote": q, "created": time.time()}
+    save_draft(ref, sender, p.model_dump(), q, DRAFT_TTL_SECONDS)
 
     place = (
         " / ".join(x for x in (p.target_entity, p.locality) if x)
@@ -198,27 +203,26 @@ async def send_quote_and_confirm(sender: str, p: ParsedRequest) -> None:
 
 
 async def process_and_reply(sender: str, text: str) -> None:
-    active_intake = PENDING_INTAKE.get(sender)
+    active_intake = get_pending_intake(sender)
     existing_parsed: Optional[ParsedRequest] = None
     previous_missing: Optional[list[str]] = None
-    if active_intake:
-        if time.time() - active_intake["created"] <= INTAKE_TTL_SECONDS:
-            existing_parsed = active_intake["parsed"]
-            previous_missing = active_intake.get("missing")
-        else:
-            PENDING_INTAKE.pop(sender, None)
+    if active_intake and (time.time() - active_intake["created"] <= INTAKE_TTL_SECONDS):
+        existing_parsed = ParsedRequest.model_validate(active_intake["parsed_dict"])
+        previous_missing = active_intake["missing"]
+    else:
+        delete_pending_intake(sender)
 
     p = await classify(text, existing=existing_parsed, missing_prompts=previous_missing)
 
     if p.category == "UNSUPPORTED":
-        PENDING_INTAKE.pop(sender, None)
+        delete_pending_intake(sender)
         return await send_text(
             sender,
             "⚠️ *Service Unavailable*\nKshama karein, ye request hamari policies ke bahar hai. "
             "Hum ghar ke andar ka kaam, rishwat/illegal expediting, ya sharab-tambaakoo jaisi cheezein support nahi karte.",
         )
     if p.category == "GENERAL_QUERY":
-        PENDING_INTAKE.pop(sender, None)
+        delete_pending_intake(sender)
         return await send_text(sender, WELCOME)
     if p.category == "UNCLEAR":
         return await send_text(
@@ -229,10 +233,10 @@ async def process_and_reply(sender: str, text: str) -> None:
 
     missing_prompts = get_missing_mandatory_prompts(p)
     if missing_prompts:
-        PENDING_INTAKE[sender] = {"parsed": p, "missing": missing_prompts, "created": time.time()}
+        save_pending_intake(sender, p.model_dump(), missing_prompts, INTAKE_TTL_SECONDS)
         return await send_text(sender, format_intake_prompt(p, missing_prompts))
 
-    PENDING_INTAKE.pop(sender, None)
+    delete_pending_intake(sender)
     await send_quote_and_confirm(sender, p)
 
 
@@ -251,44 +255,47 @@ async def process_location_reply(sender: str, loc: dict) -> None:
         maps_url=maps_url,
     )
 
-    active_intake = PENDING_INTAKE.get(sender)
-    if not active_intake or time.time() - active_intake["created"] > INTAKE_TTL_SECONDS:
-        PENDING_INTAKE.pop(sender, None)
+    active_intake = get_pending_intake(sender)
+    if not active_intake or (time.time() - active_intake["created"] > INTAKE_TTL_SECONDS):
+        delete_pending_intake(sender)
         return await send_text(
             sender,
             f"📍 Location mil gayi ({maps_url})! Ab kripya batayein aapko *kaunsa kaam* karwana hai?\n\n{MENU}",
         )
 
-    p: ParsedRequest = active_intake["parsed"]
+    p = ParsedRequest.model_validate(active_intake["parsed_dict"])
     p.location_pin = pin
 
     missing_prompts = get_missing_mandatory_prompts(p)
     if missing_prompts:
-        PENDING_INTAKE[sender] = {"parsed": p, "missing": missing_prompts, "created": time.time()}
+        save_pending_intake(sender, p.model_dump(), missing_prompts, INTAKE_TTL_SECONDS)
         return await send_text(sender, format_intake_prompt(p, missing_prompts))
 
-    PENDING_INTAKE.pop(sender, None)
+    delete_pending_intake(sender)
     await send_quote_and_confirm(sender, p)
 
 
 async def handle_button(sender: str, button_id: str) -> None:
     action, _, ref = button_id.partition("_")
-    draft = DRAFTS.get(ref)
-    if not draft or draft["customer"] != sender or time.time() - draft["created"] > DRAFT_TTL_SECONDS:
-        DRAFTS.pop(ref, None)
+    draft = get_and_consume_draft(ref, sender, consume=False)
+    if not draft:
+        delete_draft(ref)
         return await send_text(sender, "Ye quote expire ho gaya hai. Kripya request dobara bhejein.")
+
     if action == "CONFIRM":
-        DRAFTS.pop(ref, None)
-        PENDING_INTAKE.pop(sender, None)
-        await save_new_booking(ref, sender, draft["parsed"], draft["quote"])
+        consumed = get_and_consume_draft(ref, sender, consume=True)
+        if not consumed:
+            return await send_text(sender, "Ye quote expire ho gaya hai. Kripya request dobara bhejein.")
+        delete_pending_intake(sender)
+        await save_new_booking(ref, sender, consumed["parsed"], consumed["quote"])
         await send_text(
             sender,
-            f"✅ *{ref} confirm ho gaya!* Service fee ₹{draft['quote']['total']}. "
+            f"✅ *{ref} confirm ho gaya!* Service fee ₹{consumed['quote']['total']}. "
             "Hum aapke paas ka verified helper dhoondh rahe hain, update jaldi milega.",
         )
     elif action == "EDIT":
-        DRAFTS.pop(ref, None)
-        PENDING_INTAKE.pop(sender, None)
+        delete_draft(ref)
+        delete_pending_intake(sender)
         await send_text(
             sender,
             "Koi baat nahi 🙏 Kripya sahi details ke saath request dobara bhejein (kaunsa kaam, kahan, kab).",
