@@ -72,10 +72,12 @@ async def lifespan(_: FastAPI):
         yield
     finally:
         close_db_pool()
+
 origins = [
     "https://proxy-dot-frontend.diahook-virtual.workers.dev",
     "http://localhost:8788",
 ]
+
 
 app = FastAPI(title="Proxy Dot Backend API", version="0.2.0", lifespan=lifespan)
 
