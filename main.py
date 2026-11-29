@@ -9,8 +9,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request,
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+
 from auth import (
     assert_booking_viewer_authorized,
     assert_runner_owns_booking,
@@ -73,11 +72,11 @@ async def lifespan(_: FastAPI):
     finally:
         close_db_pool()
 
+
 origins = [
     "https://proxy-dot-frontend.diahook-virtual.workers.dev",
     "http://localhost:8788",
 ]
-
 
 app = FastAPI(title="Proxy Dot Backend API", version="0.2.0", lifespan=lifespan)
 
@@ -126,7 +125,25 @@ class RunnerStatusUpdatePayload(BaseModel):
     account_status: str = Field(..., pattern="^(ACTIVE|SUSPENDED|INACTIVE)$")
 
 
-# --- WhatsApp Notification Helpers ---
+# --- Auth & WhatsApp Notification Helpers ---
+
+def _is_valid_admin_request(request: Request) -> bool:
+    auth_header = request.headers.get("authorization") if request else None
+    if not auth_header or not auth_header.lower().startswith("bearer "):
+        return False
+    token = auth_header.split(" ", 1)[1].strip()
+    if not token:
+        return False
+    try:
+        admin = get_current_admin(auth_header)
+        return bool(admin)
+    except Exception:
+        try:
+            admin = get_current_admin(token)
+            return bool(admin)
+        except Exception:
+            return False
+
 
 async def _send_whatsapp_with_optional_template(
     recipient: str,
@@ -200,26 +217,57 @@ async def _notify_customer_on_complete(booking: dict) -> None:
         print(f"[notify] complete notification already SENT for {ref}, skipping duplicate")
         return
 
-    message = (
+    body_text = (
         f"Your Proxy Dot task ({ref}) has been completed!\n"
         f"Runner: {runner_name}\n"
-        "You can view any uploaded proof and task details on your Proxy Dot dashboard.\n"
-        "Proxy Dot — Your Personal Proxy."
+        "Tap below to view any uploaded proof and task details on your dashboard."
     )
-    ok, err = await _send_whatsapp_with_optional_template(
-        recipient=customer,
-        body_text=message,
-        template_name=WHATSAPP_COMPLETE_TEMPLATE,
-        template_params=[ref, runner_name],
-    )
+    track_url = "https://proxy-dot-frontend.diahook-virtual.workers.dev/#track"
+
+    ok, err = False, None
+    try:
+        if WHATSAPP_COMPLETE_TEMPLATE and hasattr(whatsapp_client, "send_template"):
+            ok = bool(
+                await whatsapp_client.send_template(
+                    customer,
+                    WHATSAPP_COMPLETE_TEMPLATE,
+                    language_code=WHATSAPP_TEMPLATE_LANG,
+                    body_params=[ref, runner_name],
+                )
+            )
+            if not ok:
+                err = "WhatsApp Cloud API returned non-success status for template"
+        elif hasattr(whatsapp_client, "send_cta_url"):
+            ok = bool(
+                await whatsapp_client.send_cta_url(
+                    to=customer,
+                    body=body_text,
+                    button_text="View Proof & Task",
+                    url=track_url,
+                    footer="Proxy Dot — Your Personal Proxy",
+                )
+            )
+            if not ok:
+                err = "WhatsApp Cloud API returned non-success status for CTA URL"
+        else:
+            fallback_msg = (
+                f"{body_text}\n\n"
+                f"{track_url}\n\n"
+                "Proxy Dot — Your Personal Proxy."
+            )
+            sent = await whatsapp_client.send_text(customer, fallback_msg)
+            ok = sent is not False
+            if not ok:
+                err = "WhatsApp Cloud API returned non-success status"
+    except Exception as ex:
+        ok, err = False, str(ex)
+
     if ok:
         record_notification_result(ref, "complete", "SENT", None)
         print(f"[notify] complete WhatsApp sent for {ref}")
     else:
         record_notification_result(ref, "complete", "FAILED", err)
         print(f"[notify] complete WhatsApp failed for {ref}: {err}")
-
-
 # --- Health & Auth Endpoints ---
 
 @app.get("/health")
@@ -455,8 +503,15 @@ async def read_runner_location_history(
     if not booking:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Booking {clean_ref} not found")
 
-    runner = get_current_runner(request.headers.get("authorization")) if request.headers.get("authorization") else None
-    assert_booking_viewer_authorized(booking, runner=runner, customer_whatsapp=customer_whatsapp)
+    if not _is_valid_admin_request(request):
+        runner = (
+            get_current_runner(request.headers.get("authorization"))
+            if request.headers.get("authorization")
+            else None
+        )
+        assert_booking_viewer_authorized(
+            booking, runner=runner, customer_whatsapp=customer_whatsapp
+        )
 
     return {
         "booking_ref": clean_ref,
@@ -525,8 +580,15 @@ async def list_booking_media(
     if not booking:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Booking {clean_ref} not found")
 
-    runner = get_current_runner(request.headers.get("authorization")) if request.headers.get("authorization") else None
-    assert_booking_viewer_authorized(booking, runner=runner, customer_whatsapp=customer_whatsapp)
+    if not _is_valid_admin_request(request):
+        runner = (
+            get_current_runner(request.headers.get("authorization"))
+            if request.headers.get("authorization")
+            else None
+        )
+        assert_booking_viewer_authorized(
+            booking, runner=runner, customer_whatsapp=customer_whatsapp
+        )
 
     records = list_media_records(clean_ref)
     enriched = []
