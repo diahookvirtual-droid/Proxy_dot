@@ -160,12 +160,15 @@ async def _notify_customer_on_accept(booking: dict) -> None:
     if booking.get("notifications", {}).get("accept_status") == "SENT":
         print(f"[notify] accept notification already SENT for {ref}, skipping duplicate")
         return
+    task_type = (booking.get("parsed_request") or {}).get("category", "General")
 
-    message = (
-        "Your Proxy Dot task has been accepted!\n"
+    message = ("Your Proxy Dot task has been accepted!\n"
+        f"Task ID: {ref}\n"
+        f"Task Type: {task_type}\n\n"
         f"Runner: {runner_name}\n"
         f"Contact: {runner_contact}\n"
         "You can contact your assigned runner directly for coordination.\n"
+        "To cancel any task : cancel task_id\n"
         "Proxy Dot — Your Personal Proxy."
     )
     ok, err = await _send_whatsapp_with_optional_template(
@@ -357,29 +360,18 @@ async def runner_complete_booking(ref: str, runner: dict = Depends(get_current_r
 async def cancel_booking_endpoint(
     ref: str,
     payload: CancelBookingPayload,
-    request: Request,
+    runner: dict = Depends(get_current_runner),
 ):
     clean_ref = ref.strip().upper()
-    runner: Optional[dict] = None
-    if request.headers.get("authorization"):
-        runner = get_current_runner(request.headers.get("authorization"))
-
-    if not runner and not payload.customer_whatsapp:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Runner Bearer token or customer_whatsapp required",
-        )
-
     outcome, booking = cancel_booking(
         clean_ref,
         reason=payload.reason,
-        actor_runner_id=runner["runner_id"] if runner else None,
-        actor_customer=(payload.customer_whatsapp or "").strip().lstrip("+") or None,
+        actor_runner_id=runner["runner_id"],
     )
     if outcome == "NOT_FOUND" or not booking:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Booking {clean_ref} not found")
     if outcome == "FORBIDDEN":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to cancel this booking")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the assigned runner can cancel this booking")
     if outcome == "INVALID_STATE":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Cannot cancel booking in status {booking['status']}")
 

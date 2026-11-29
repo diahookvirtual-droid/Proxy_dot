@@ -7,7 +7,11 @@ $("#bs").innerHTML = `<option value="">Any status</option>` + STATUSES.map((s) =
 $("#bc").innerHTML = `<option value="">Any category</option>` + SERVICES.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("");
 const show = (on) => { $("#login-view").classList.toggle("hidden", on); $("#dash").classList.toggle("hidden", !on); };
 bindForm($("#alogin"), async (f) => { saveAdmin(await api.adminLogin({ username: f.get("username"), password: f.get("password") })); init(); });
-$("#aout").onclick = () => { clearAuth("admin"); location.reload(); };
+$("#aout").onclick = () => { clearAuth("admin"); $("#dash").innerHTML = ""; location.replace("index.html"); };
+// Back/forward cache or another tab logging out: drop the dashboard and require the password again.
+const recheck = () => { if (!adminToken()) location.replace("index.html"); };
+window.addEventListener("pageshow", (e) => { if (e.persisted) recheck(); });
+window.addEventListener("storage", (e) => { if (e.key === "pd_admin") recheck(); });
 const cat = (b) => b.parsed_request?.category, lastLoc = (r) => r.latest_location;
 function kpis() {
   const done = allBookings.filter((b) => b.status === "COMPLETED"), sum = (k) => done.reduce((a, b) => a + (b.quote?.[k] || 0), 0);

@@ -1,5 +1,5 @@
 import { api } from "./api.js";
-import { guardRunner, getRunner, clearAuth } from "./auth.js";
+import { guardRunner, getRunner, runnerToken, clearAuth } from "./auth.js";
 import { startTracking, stopTracking } from "./gps.js";
 import { STATUSES } from "./config.js";
 import { kpi, spy, esc, $, money, when, badge, label, empty, spinner, toast, mediaHtml, taskDetails } from "./ui.js";
@@ -7,8 +7,16 @@ if (!guardRunner()) throw new Error("redirecting");
 const me = getRunner().runner || {};
 $("#who").innerHTML = `${esc(me.runner_name)} · ${esc(me.runner_id)} ${badge(me.account_status || "ACTIVE")}`;
 $("#fs").innerHTML = `<option value="">All statuses</option>` + STATUSES.map((s) => `<option value="${s}">${esc(label(s))}</option>`).join("");
-const logout = () => { stopTracking(); clearAuth("runner"); location.href = "runner-auth.html"; };
+const logout = () => {
+  stopTracking(); clearAuth("runner");
+  document.querySelector("main").innerHTML = ""; // wipe task data from the DOM
+  location.replace("index.html"); // replace, so Back doesn't return to the dashboard
+};
 $("#out").onclick = logout;
+// If the page is restored from the back/forward cache or another tab logs out, re-check credentials.
+const recheck = () => { if (!runnerToken()) { stopTracking(); document.querySelector("main").innerHTML = ""; location.replace("index.html"); } };
+window.addEventListener("pageshow", (e) => { if (e.persisted) recheck(); });
+window.addEventListener("storage", (e) => { if (e.key === "pd_runner") recheck(); });
 const LIVE = ["ACCEPTED", "IN_PROGRESS"], pay = (b) => b.quote?.runner_payout ?? 0;
 let tasks = [], availCount = 0, openRef = null;
 const gps = (state, msg) => { const el = $("#gps"); if (el) el.innerHTML = `<span class="${{ live: "text-emerald-700", error: "text-rose-700" }[state] || "text-slate-500"}"><i class="dot ${state === "live" ? "pulse" : ""}"></i>${esc(label(state))}: ${esc(msg)}</span>`; };

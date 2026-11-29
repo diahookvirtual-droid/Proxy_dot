@@ -1,4 +1,5 @@
 import secrets
+import re
 import time
 from typing import Optional
 
@@ -15,6 +16,7 @@ from config import (
 from database import (
     delete_draft,
     delete_pending_intake,
+    cancel_booking,
     get_and_consume_draft,
     get_pending_intake,
     save_draft,
@@ -203,6 +205,41 @@ async def send_quote_and_confirm(sender: str, p: ParsedRequest) -> None:
 
 
 async def process_and_reply(sender: str, text: str) -> None:
+    # Customer-only WhatsApp command: CANCEL TSK-XXXXXX.
+    # `sender` is supplied by Meta's verified incoming webhook payload.
+    cancel_match = re.fullmatch(r"\s*CANCEL\s+(TSK-[A-Z0-9]{6})\s*", text, re.IGNORECASE)
+    if cancel_match:
+        ref = cancel_match.group(1).upper()
+        customer_phone = sender.strip().lstrip("+")
+        outcome, booking = cancel_booking(
+            ref,
+            reason="Cancelled by customer via WhatsApp",
+            actor_customer=customer_phone,
+        )
+        if outcome == "CANCELLED":
+            return await send_text(
+                sender,
+                f"❌ *Task {ref} cancel ho gaya hai.*\n"
+                "Ye task ab runners ko available nahi dikhega.\n"
+                "Proxy Dot — Your Personal Proxy."
+            )
+        if outcome == "ALREADY_CANCELLED":
+            return await send_text(sender, f"ℹ️ Task {ref} pehle hi cancel ho chuka hai.")
+        if outcome == "NOT_FOUND":
+            return await send_text(sender, f"⚠️ Task ID {ref} nahi mila. Kripya ID check karke dobara bhejein.")
+        if outcome == "FORBIDDEN":
+            return await send_text(sender, f"⛔ Aap Task {ref} cancel nahi kar sakte. Ye aapke number se book nahi hua tha.")
+        if outcome == "RUNNER_ASSIGNED":
+            return await send_text(
+                sender,
+                f"⚠️ *Task {ref} ab cancel nahi kiya ja sakta.*\n"
+                "Is task ke liye runner assign ho chuka hai. Kripya assigned runner se directly contact karein "
+                "aur aapas mein mutual understanding se baat kar lein."
+            )
+        if outcome == "INVALID_STATE":
+            return await send_text(sender, f"⚠️ Task {ref} complete ho chuka hai, ab cancel nahi kiya ja sakta.")
+        return await send_text(sender, f"⚠️ Task {ref} cancel nahi ho paya. Kripya thodi der baad try karein.")
+
     active_intake = get_pending_intake(sender)
     existing_parsed: Optional[ParsedRequest] = None
     previous_missing: Optional[list[str]] = None
@@ -291,7 +328,8 @@ async def handle_button(sender: str, button_id: str) -> None:
         await send_text(
             sender,
             f"✅ *{ref} confirm ho gaya!* Service fee ₹{consumed['quote']['total']}. "
-            "Hum aapke paas ka verified helper dhoondh rahe hain, update jaldi milega.",
+            "Hum aapke paas ka verified helper dhoondh rahe hain, update jaldi milega.\n\n"
+            f"Task cancel karna ho toh WhatsApp par bhejein: *CANCEL {ref}*",
         )
     elif action == "EDIT":
         delete_draft(ref)
