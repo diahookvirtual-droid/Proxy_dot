@@ -9,7 +9,8 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request,
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
-
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from auth import (
     assert_booking_viewer_authorized,
     assert_runner_owns_booking,
@@ -72,11 +73,6 @@ async def lifespan(_: FastAPI):
     finally:
         close_db_pool()
 
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-
-
-
 origins = [
     "https://proxy-dot-frontend.diahook-virtual.workers.dev",
     "http://localhost:8788",
@@ -87,7 +83,7 @@ app = FastAPI(title="Proxy Dot Backend API", version="0.2.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=CORS_ORIGINS,
+    allow_origins=origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
