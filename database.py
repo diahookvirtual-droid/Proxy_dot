@@ -174,6 +174,7 @@ def list_runner_bookings(runner_id: str) -> list[dict]:
                 """
                 SELECT * FROM bookings
                 WHERE assigned_runner_id = %s
+                  AND status <> 'CANCELLED'
                 ORDER BY COALESCE(accepted_at, created_at) DESC
                 """,
                 (runner_id,),
@@ -310,6 +311,10 @@ def cancel_booking(ref: str, reason: Optional[str] = None, actor_runner_id: Opti
                 return "ALREADY_CANCELLED", _serialize_booking(booking)
             if booking["status"] == "COMPLETED":
                 return "INVALID_STATE", _serialize_booking(booking)
+            # Customer cancellation is allowed only before a runner is assigned.
+            # The row lock above makes this check atomic against runner acceptance.
+            if actor_customer and booking["assigned_runner_id"] is not None:
+                return "RUNNER_ASSIGNED", _serialize_booking(booking)
 
             cur.execute(
                 """
